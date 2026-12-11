@@ -1,156 +1,175 @@
-# Machine Learning Project Template
+# Urban Air Pollution: Estimating PM2.5 Without Ground Sensors
 
-A starting point for your team machine learning project. The repository ships an example notebook that trains a simple model with minimal cleaning and feature selection. Use it as scaffolding, then build your own project on top of it.
+Final project for the neuefische Data Science Bootcamp, based on the
+[Zindi Urban Air Pollution Challenge](https://zindi.africa/competitions/zindiweekendz-learning-urban-air-pollution-challenge).
 
-The example uses the [coffee quality dataset](https://github.com/jldbc/coffee-quality-database).
+**Authors:** Seán Healy and Thanh Quynh Duong
 
-## Learning Objectives
+## The problem
 
-By the end of this repository, you should be able to:
+PM2.5 (particles smaller than 2.5 micrometres) is one of the most harmful air pollutants. Measuring it needs a
+ground sensor in each city, and many cities, especially across Africa, have none. Satellites (Sentinel-5P) and
+weather models (NOAA GFS) do cover every city, every day.
 
-- Work on a data science project as a team, sharing the work across the data science lifecycle.
-- Frame a business problem as a machine learning task and choose a performance metric that fits the value you want to create.
-- Build a baseline model, then iterate with error analysis and at least three algorithms (including cross validation and hyperparameter tuning).
-- Communicate your findings and recommendations to a non-technical audience in a short presentation.
+This project estimates **daily PM2.5 for a city from satellite and weather data alone**, so that a public-health
+agency or NGO could:
 
-## Learning Path
+- decide where a new physical sensor would add the most value
+- flag likely high-pollution days for follow-up
+- follow air-quality trends in places with no measurements
 
-Your project follows the data science lifecycle:
+## Data
 
-```mermaid
-flowchart LR
-    A[Data] --> B[EDA]
-    B --> C[Baseline model]
-    C --> D[Error analysis and iteration]
-    D --> E[Stakeholder presentation]
-```
+| | Train | Test |
+|---|---|---|
+| Cities | 340 | 179 (none overlap with train) |
+| Rows (city-days) | 30,557 | 16,136 |
+| Dates | 2 Jan – 4 Apr 2020 | 2 Jan – 4 Apr 2020 |
+| Inputs | 77 satellite and weather columns | same |
+| Target | daily PM2.5 (µg/m³) | to predict |
 
-Start with the assignment, set up your board, then use the example notebook as a reference:
+Train and test cover the same dates but **different cities**, so the task is estimating pollution in new
+places, not forecasting. 62% of the variation in PM2.5 is between cities rather than between days.
 
-| File / Folder | Description |
+The data is not included in this repository. Download `Train.csv` and `Test.csv` from the
+[competition page](https://zindi.africa/competitions/zindiweekendz-learning-urban-air-pollution-challenge/data)
+and place them in `data/`.
+
+## Approach
+
+**Framing:** supervised regression, one prediction per city per day.
+
+**Metric:** RMSE in µg/m³, the competition metric. It penalises large misses heavily, which suits a health problem
+where the most polluted days matter most.
+
+**Validation:** 5-fold `GroupKFold` grouped by city. Every score comes from cities the model has never seen,
+matching the real test set. All models and the baseline use the same folds.
+
+**Data preparation**
+
+- Removed `target_min`, `target_max`, `target_variance` and `target_count`: they summarise the sensor itself and
+  would leak the target.
+- Treated exact zeros in satellite readings as missing (for example, methane is about 1,850 ppb everywhere, so 0
+  means "no reading"). Cloud fraction is the exception, since 0 can mean a clear sky.
+- Filled missing tropospheric NO2 with total minus stratospheric NO2 (0.94 correlation where all three exist).
+- Dropped daily satellite geometry (sensor and sun angles), keeping only each city's average sun angle as a rough
+  location proxy.
+
+**Feature engineering** (computed per city, never using PM2.5, so it works for any new city)
+
+| Group | Idea |
 |---|---|
-| [**Assignment**](01_assignment.md) | The project brief: timeline, milestones, project options, deliverables, and things to think about. |
-| [**Kanban Board**](02_kanban_board.md) | Step-by-step setup of a GitHub project board to plan and track your work. |
-| [**EDA and Modeling**](03_eda-and-modeling.ipynb) | Worked example of selecting features, doing minimal cleaning, and training a simple model. |
+| Raw readings | Today's weather and pollutant values |
+| City profile | Each city's mean and standard deviation of every reading over the period |
+| Deviation | Today's reading minus the city's mean |
+| Smoothed | Centred 3-day and 7-day rolling means, which also fill cloudy gaps |
+| Location proxy | City-average sun angles |
+| Other | Cloud thickness, day of week, day of year |
 
-### Additional Folders and Files
+This gives 246 features. A redundancy filter (Spearman correlation above 0.98) removes 28 near-duplicates, such
+as cloud height vs. cloud pressure, leaving **218 features** with no loss of accuracy.
 
-| File / Folder | Description |
-|---|---|
-| [**Data**](data/) | Where your datasets go. |
-| [**Models**](models/) | Where trained models are saved. |
-| [**Assets**](assets/) | Screenshots used in the Kanban board guide. |
-| [**pyproject.toml**](pyproject.toml) | Project configuration and dependencies. |
-| [**uv.lock**](uv.lock) | Dependency lock file. |
+**Models:** a mean-prediction baseline, Ridge regression, Random Forest and LightGBM, each tuned with randomised
+or grid search on the grouped folds.
 
-## Setup
+## Results
 
-Use [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.5 or newer
-and Python 3.13.17 or a newer 3.13 patch release, as defined in
-[`.python-version`](.python-version).
+Cross-validated RMSE on unseen cities:
 
-> [!NOTE]
-> Throughout these steps, text in angle brackets like `<repo-name>` is a **placeholder**. Replace it, including the `< >` brackets, with your own value. For example, `cd <repo-name>` becomes `cd my-ml-project`.
+| Model | RMSE (µg/m³) | vs. baseline |
+|---|---|---|
+| Baseline: always predict the mean | 47.11 | – |
+| Ridge, raw readings only | 39.42 | 16% |
+| Ridge, engineered features, tuned | 33.58 | 29% |
+| LightGBM, raw readings only | 33.04 | 30% |
+| Random Forest, tuned | 29.88 | 37% |
+| LightGBM, tuned, log target | 29.50 | 37% |
+| **LightGBM, tuned** | **28.44** | **40%** |
 
-### 1. Create the Repository from the Template
+![Model comparison](figures/model_comparison.png)
 
-Click **Use this template** on GitHub.
+**Key findings**
 
-When creating the repository:
+- Tuned LightGBM is the best model, about 40% better than the baseline.
+- Feature engineering mattered as much as the choice of algorithm: the same LightGBM on raw readings only scores 33.04.
+- Training on log(PM2.5) made RMSE worse, so the raw target is used.
+- The strongest inputs are a city's average formaldehyde and carbon monoxide, then smoothed daily CO and NO2.
+  All are produced by burning (traffic, industry, cooking fires, biomass burning).
 
-- Set yourself as the **Owner**
-- Choose a repository name
-- Disable **Include all branches**
-- Click **Create repository**
+![Feature importance](figures/feature_importance.png)
 
-> [!IMPORTANT]
-> If you are working in pairs or groups, only **one person** should complete this step.
+**Error analysis**
 
----
+- The model pulls estimates towards the middle: it over-predicts clean days (+16 µg/m³ below 25) and
+  under-predicts the most polluted days (−31 at 100–200, −101 above 200).
+- Days above 100 µg/m³ are 16% of days but 58% of the squared error.
+- It ranks cities well: predicted and actual city averages correlate at 0.87.
+- When it predicts a high day, it is usually right. Used as an alert at 100 µg/m³, 76% of alerts were real high
+  days and 60% of high days were caught.
 
-### 2. Add Collaborators (Pairs/Groups Only)
+![Error by pollution level](figures/error_by_band.png)
 
-If working with teammates:
+**Recommendation:** suitable for ranking places and prioritising where and when to look (for example sensor
+placement), but not yet as the only basis for official health alerts on extreme days.
 
-1. Open the repository on GitHub
-2. Go to **Settings → Collaborators**
-3. Add your teammates as collaborators
-4. Share the repository link with your team
+## Future work
 
-Teammates should accept the invitation before continuing.
+- Real location data (coordinates, population density, land use, distance to roads and industry); city IDs are
+  anonymised in this competition.
+- Methods aimed at extreme values, such as quantile or Tweedie objectives, or a separate high-pollution-day classifier.
+- Calibration with a short local sensor record in a target city.
+- Past-only rolling windows so the model can run daily in real time.
+- A full year of data to capture seasonality.
 
----
+## Repository structure
 
-### 3. Clone the Repository
-
-Copy the SSH URL from the **Code** button on GitHub, then run:
-
-```bash
-git clone <copied-ssh-url>
+```
+ds-ml-project/
+├── data/                         # Train.csv and Test.csv (download from Zindi, not tracked)
+├── figures/                      # Plots saved by the notebook
+├── models/
+│   └── lightgbm_pm25.joblib      # Final trained LightGBM model
+├── urban-air-pollution.ipynb     # Full analysis: EDA, features, models, error analysis
+├── submission.csv                # Predictions for the Zindi test set
+├── pyproject.toml / uv.lock      # Dependencies
+└── .python-version
 ```
 
-The copied SSH URL will look like `git@github.com:<your-username>/<repo-name>.git`.
+## How to run
 
----
-
-### 4. Move into the Project Folder and Install Dependencies
-
-This installs all dependencies and creates a virtual environment in (`.venv/`).
+This project uses [uv](https://docs.astral.sh/uv/) for the environment.
 
 ```bash
-cd <repo-name>
-uv sync
+git clone <repository-url>
+cd ds-ml-project
+uv sync                 # creates .venv and installs the locked dependencies
 ```
 
-> [!TIP]
-> This is your own project, so you will add libraries as you go. Install a new package with `uv add <package>` (for example `uv add xgboost`). It updates `pyproject.toml` and `uv.lock` for the whole team.
+1. Put `Train.csv` and `Test.csv` in `data/`.
+2. Open `urban-air-pollution.ipynb` in VS Code or Jupyter and select the `.venv` kernel.
+3. Run all cells. The notebook saves figures to `figures/`, the model to `models/lightgbm_pm25.joblib` and
+   predictions to `submission.csv`.
 
----
+A full run takes roughly 10–20 minutes on a laptop, mostly for the model tuning.
 
-### 5. Open the Notebook
+To load the trained model elsewhere:
 
-> [!NOTE]
-> Make sure you open VS Code from the project root so it automatically detects the environment created by `uv sync`.
-
-Launch VS Code in the project root folder:
-
-```bash
-code .
+```python
+import joblib
+model = joblib.load("models/lightgbm_pm25.joblib")
 ```
 
-Then open `03_eda-and-modeling.ipynb` and select the Python environment created by `uv sync` as the kernel.
+The model expects the 218 features built by `build_features` in the notebook, after the redundancy filter.
 
-## Handling Merge Conflicts in Notebooks
+## References
 
-When working in a team, `.ipynb` files can cause messy merge conflicts because they are JSON based. The `nbdime` tool makes this easier, and `uvx` runs it without adding it to your project dependencies.
+- [Zindi: Urban Air Pollution Challenge](https://zindi.africa/competitions/zindiweekendz-learning-urban-air-pollution-challenge)
+- [Sentinel-5P datasets in Google Earth Engine](https://developers.google.com/earth-engine/datasets/catalog/sentinel-5p)
+- [NOAA GFS weather data](https://developers.google.com/earth-engine/datasets/catalog/NOAA_GFS0P25)
+- [WHO global air quality guidelines (2021)](https://www.who.int/publications/i/item/9789240034228)
+- [LightGBM documentation](https://lightgbm.readthedocs.io/)
+- [scikit-learn: GroupKFold](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupKFold.html)
 
-Enable the git integration once:
+## License
 
-```bash
-uvx nbdime config-git --enable
-```
-
-When a conflict happens, open the merge tool:
-
-```bash
-uvx nbdime mergetool
-```
-
-A web interface opens showing both notebook versions side by side. Choose what to keep, save, and close the tool, then:
-
-```bash
-git add your_notebook.ipynb
-git commit -m "Resolve notebook conflict"
-```
-
-> [!TIP]
-> When working with notebooks, it's a good idea to clear outputs before committing to reduce the chances of conflicts. You can do this in VS Code with the command palette: `Notebook: Clear All Outputs`.
-
-## References & Further Reading
-
-- [**scikit-learn Documentation**](https://scikit-learn.org/stable/): the library used for modelling, with user guides and examples.
-- [**Choosing the Right Estimator**](https://scikit-learn.org/stable/machine_learning_map.html): a visual map for picking a model based on your problem and data.
-- [**PEP 8 Style Guide for Python Code**](https://peps.python.org/pep-0008/): the style your notebook should follow.
-- [**Jupyter Notebooks in VS Code**](https://code.visualstudio.com/docs/datascience/jupyter-notebooks): how to run notebooks and pick a kernel in VS Code.
-- [**uv Documentation**](https://docs.astral.sh/uv/): the package manager that handles Python and dependencies for this repo.
-- [**Zindi Competitions**](https://zindi.africa/competitions): real-world challenges, several of which are listed as project options in the assignment.
+See [LICENSE](LICENSE).
